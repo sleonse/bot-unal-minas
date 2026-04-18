@@ -1,0 +1,35 @@
+name: Bot UNAL Detector
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Traer el código del repositorio
+        uses: actions/checkout@v3
+
+      - name: Instalar Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Instalar librerías
+        run: pip install requests beautifulsoup4
+
+      - name: Ejecutar el Bot
+        env:
+          BOT_PASSWORD: ${{ secrets.BOT_PASSWORD }}
+        run: python main.py
+
+      - name: Guardar la memoria del bot
+        run: |
+          git config --global user.name 'Bot Automático'
+          git config --global user.email 'bot@bot.com'
+          git add call_history.txt
+          git commit -m "🤖 Actualizando memoria" || echo "No hay nada nuevo"
+          git push
