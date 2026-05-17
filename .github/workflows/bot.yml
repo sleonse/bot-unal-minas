@@ -5,16 +5,20 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch:
 
+# ¡CRÍTICO! Permisos necesarios para poder hacer git push al repositorio
+permissions:
+  contents: write 
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Traer el código del repositorio
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4 # Actualizado a la última versión
 
       - name: Instalar Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5 # Actualizado a la última versión
         with:
           python-version: '3.10'
 
@@ -31,5 +35,11 @@ jobs:
           git config --global user.name 'Bot Automático'
           git config --global user.email 'bot@bot.com'
           git add call_history.txt
-          git commit -m "🤖 Actualizando memoria" || echo "No hay nada nuevo"
-          git push
+          
+          # Evalúa si realmente hay cambios antes de hacer commit y push
+          if ! git diff --staged --quiet; then
+            git commit -m "🤖 Actualizando memoria"
+            git push
+          else
+            echo "No hay convocatorias nuevas. No se requiere commit."
+          fi
