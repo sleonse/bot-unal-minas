@@ -10,7 +10,7 @@ bot_email = 'bot.notificaciones.minas@gmail.com'
 bot_password = os.environ.get('BOT_PASSWORD')
 my_email = 'sleonse@unal.edu.co'
 
-url_minas = "https://medellin.unal.edu.co/estudiantes/convocatorias_estudiantes/Home.php?action=Mostrarcarpeta&repo_id=c9e06aa2-517f-451c-a742-a57f9dcb820c&dependencia=minas&unidad=MINAS"
+url_minas = "https://medellin.unal.edu.co/estudiantes/convocatorias_estudiantes/Home.php?action=Mostrarcarpeta&unidad=MINAS&repo_id=e086f3d8-ed72-4333-a12c-6f2ceb0524bf"
 
 def send_mail(new_call_name, new_date_name):
     msg = EmailMessage()
