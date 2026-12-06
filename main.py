@@ -2,6 +2,7 @@ import json
 import os
 import smtplib
 import ssl
+import time
 import traceback
 from email.headerregistry import Address
 from email.message import EmailMessage
@@ -197,6 +198,22 @@ def legacy_read_calls(calls, checkpoint):
     return {checkpoint}
 
 
+def fetch_portal(session):
+    retry_delays = (2, 4, None)
+    for attempt, delay in enumerate(retry_delays, start=1):
+        print(f'Connecting to the UNAL portal ({attempt}/{len(retry_delays)})...', flush=True)
+        try:
+            response = session.get(url_minas, timeout=20)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if delay is None:
+                raise
+            print(f'{type(exc).__name__}: retrying in {delay} seconds.', flush=True)
+            time.sleep(delay)
+        else:
+            response.raise_for_status()
+            return response
+
+
 def main():
     history = Path(txt_file_name)
     sent_receipt = history.with_name(f'.{history.name}.sent')
@@ -208,14 +225,12 @@ def main():
             sent_receipt.replace(history)
         read_calls, legacy_checkpoint = read_history(history)
 
-        print("Trying to connect to the URL...")
-        
         # Agregamos un User-Agent para evitar ser bloqueados por el servidor
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
         session.headers.update(headers)
-        respuesta = session.get(url_minas, timeout=20)
+        respuesta = fetch_portal(session)
 
         print("Status code:", respuesta.status_code)
 
@@ -265,6 +280,9 @@ def main():
                 next_history.replace(sent_receipt)
                 sent_receipt.replace(history)
 
+    except requests.RequestException as exc:
+        print(f'Cannot read the UNAL portal: {exc}', flush=True)
+        return 1
     except Exception as exc:
         print(f'Error execution: {exc}', flush=True)
         traceback.print_exc()
