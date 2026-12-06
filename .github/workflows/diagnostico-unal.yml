@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-latest]
+        runner: [ubuntu-latest, macos-latest, windows-latest]
     env:
       PORTAL_URL: 'https://medellin.unal.edu.co/convocatorias_estudiantes/Home.php?action=Mostrarcarpeta&unidad=MINAS&repo_id=e086f3d8-ed72-4333-a12c-6f2ceb0524bf'
     steps:
