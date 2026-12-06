@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write 
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,30 +20,76 @@ jobs:
     steps:
       - name: Traer el código del repositorio
         uses: actions/checkout@v4 # Actualizado a la última versión
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Recuperar el historial de un envío confirmado
+        id: restore_history
+        uses: actions/cache/restore@v4
+        with:
+          path: .call_history.txt.sent
+          key: bot-unal-history-v1-${{ github.ref }}-${{ hashFiles('call_history.txt') }}-sent
 
       - name: Instalar Python
+        if: steps.restore_history.outputs.cache-hit != 'true'
         uses: actions/setup-python@v5 # Actualizado a la última versión
         with:
           python-version: '3.10'
 
       - name: Instalar librerías
+        if: steps.restore_history.outputs.cache-hit != 'true'
         run: pip install requests beautifulsoup4
 
       - name: Ejecutar el Bot
+        id: run_bot
+        if: steps.restore_history.outputs.cache-hit != 'true'
         env:
           BOT_PASSWORD: ${{ secrets.BOT_PASSWORD }}
         run: python main.py
 
-      - name: Guardar la memoria del bot
+      - name: Preparar respaldo del historial
+        id: backup_history
+        if: ${{ !cancelled() && (steps.run_bot.outcome == 'success' || steps.run_bot.outcome == 'failure') }}
         run: |
+          if [[ ! -f .call_history.txt.sent && -f call_history.txt ]]; then
+            if ! git ls-files --error-unmatch -- call_history.txt >/dev/null 2>&1 ||
+               ! git diff --quiet HEAD -- call_history.txt; then
+              cp call_history.txt .call_history.txt.sent
+            fi
+          fi
+          if [[ -f .call_history.txt.sent ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Respaldar el envío confirmado
+        if: ${{ !cancelled() && steps.backup_history.outputs.ready == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .call_history.txt.sent
+          key: ${{ steps.restore_history.outputs.cache-primary-key }}
+
+      - name: Guardar la memoria del bot
+        if: ${{ !cancelled() && (steps.restore_history.outputs.cache-hit == 'true' || steps.backup_history.outputs.ready == 'true') }}
+        run: |
+          mv -- .call_history.txt.sent call_history.txt
+          git add -- call_history.txt
+          if git diff --cached --quiet -- call_history.txt; then
+            exit 0
+          fi
+
           git config --global user.name 'Bot Automático'
           git config --global user.email 'bot@bot.com'
-          git add call_history.txt
-          
-          # Evalúa si realmente hay cambios antes de hacer commit y push
-          if ! git diff --staged --quiet; then
-            git commit -m "🤖 Actualizando memoria"
-            git push
-          else
-            echo "No hay convocatorias nuevas. No se requiere commit."
-          fi
+          git commit -m "Actualizar historial de convocatorias"
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:$GITHUB_REF"; then
+              exit 0
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              break
+            fi
+            sleep "$attempt"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+          done
+          echo "::error::No se pudo guardar el historial en GitHub."
+          exit 1

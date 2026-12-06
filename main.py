@@ -1,56 +1,221 @@
-import requests
-from bs4 import BeautifulSoup
+import json
 import os
 import smtplib
+import ssl
+import traceback
+from email.headerregistry import Address
 from email.message import EmailMessage
+from email.policy import SMTP
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import NamedTuple
+from urllib.parse import urljoin, urlsplit
+
+import requests
+from bs4 import BeautifulSoup
+
+MAX_CALLS_PER_EMAIL = 5
+# Leave room for MIME encoding within the Gmail attachment limit.
+MAX_ATTACHMENT_BYTES = 18_000_000
 
 txt_file_name = 'call_history.txt'
+recipients_file = Path(__file__).with_name('recipients.txt')
 
 bot_email = 'bot.notificaciones.minas@gmail.com'
 bot_password = os.environ.get('BOT_PASSWORD')
-my_email = 'sleonse@unal.edu.co'
 
-url_minas = "https://medellin.unal.edu.co/estudiantes/convocatorias_estudiantes/Home.php?action=Mostrarcarpeta&unidad=MINAS&repo_id=e086f3d8-ed72-4333-a12c-6f2ceb0524bf"
+url_minas = "https://medellin.unal.edu.co/convocatorias_estudiantes/Home.php?action=Mostrarcarpeta&unidad=MINAS&repo_id=e086f3d8-ed72-4333-a12c-6f2ceb0524bf"
 
-def send_mail(new_call_name, new_date_name):
-    msg = EmailMessage()
-    msg['Subject'] = f'Nueva convocatoria publicada: {new_call_name}'
+
+class PublishedCall(NamedTuple):
+    name: str
+    date: str
+    href: str
+
+
+def load_recipients():
+    recipients = {}
+    for line_number, line in enumerate(recipients_file.read_text(encoding='utf-8-sig').splitlines(), 1):
+        address = line.strip()
+        if not address:
+            continue
+
+        try:
+            recipient = Address(addr_spec=address)
+            if not recipient.username or not recipient.domain:
+                raise ValueError('Missing mailbox or domain.')
+        except ValueError as exc:
+            raise ValueError(f'Invalid email address on line {line_number} of {recipients_file.name}.') from exc
+
+        recipients[recipient.addr_spec] = None
+
+    if not recipients:
+        raise ValueError(f'Add at least one email address to {recipients_file.name}.')
+    return list(recipients)
+
+
+def download_pdf(session, url, byte_limit):
+    portal_host = urlsplit(url_minas).netloc
+
+    for _ in range(4):
+        location = urlsplit(url)
+        if location.scheme != 'https' or location.netloc.lower() != portal_host:
+            raise ValueError('PDF URL is outside the UNAL portal.')
+
+        with session.get(url, stream=True, timeout=(5, 15), allow_redirects=False) as response:
+            if response.is_redirect:
+                url = urljoin(url, response.headers['Location'])
+                continue
+
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError(f'Unexpected PDF response (HTTP {response.status_code}).')
+
+            content = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if len(content) + len(chunk) > byte_limit:
+                    raise ValueError('PDF exceeds the remaining attachment budget.')
+                content.extend(chunk)
+
+            if not content.startswith(b'%PDF-'):
+                raise ValueError('The UNAL portal response is not a PDF.')
+            return bytes(content)
+
+    raise ValueError('Too many redirects while downloading the PDF.')
+
+
+def download_attachments(session, page_url, calls):
+    attachments = []
+    remaining_bytes = MAX_ATTACHMENT_BYTES
+    for call in calls:
+        if remaining_bytes == 0:
+            break
+        if not call.href or call.href.startswith('#'):
+            print(f'Skipping PDF for {call.name}: no download URL.')
+            continue
+
+        try:
+            content = download_pdf(session, urljoin(page_url, call.href), remaining_bytes)
+        except (requests.RequestException, ValueError) as exc:
+            print(f'Skipping PDF for {call.name}: {exc}')
+            continue
+
+        filename = Path(call.name.replace('\\', '/')).name or 'convocatoria'
+        if not filename.lower().endswith('.pdf'):
+            filename += '.pdf'
+        attachments.append((filename, content))
+        remaining_bytes -= len(content)
+
+    return attachments
+
+
+def send_mail(calls, remaining_count, attachments):
+    recipients = load_recipients()
+    if not bot_password:
+        raise ValueError('BOT_PASSWORD is not configured.')
+
+    msg = EmailMessage(policy=SMTP.clone(cte_type='7bit'))
+    if len(calls) == 1:
+        msg['Subject'] = f'Nueva convocatoria publicada: {calls[0].name}'
+        intro = 'Se ha publicado una nueva convocatoria estudiantil de la Facultad de Minas.'
+    else:
+        msg['Subject'] = f'{len(calls)} nuevas convocatorias de la Facultad de Minas'
+        intro = f'Se han publicado {len(calls)} nuevas convocatorias estudiantiles de la Facultad de Minas.'
     msg['From'] = bot_email
-    msg['To'] = my_email
+    msg['To'] = 'undisclosed-recipients:;'
 
-    content = f"""Hola,
+    entries = '\n\n'.join(
+        f'{index}. {call.name}\n   Fecha de publicación: {call.date}'
+        for index, call in enumerate(calls, start=1)
+    )
+    content = f'Hola,\n\n{intro}\n\n{entries}'
+    if remaining_count == 1:
+        content += '\n\nY 1 convocatoria más.'
+    elif remaining_count > 1:
+        content += f'\n\nY otras {remaining_count} convocatorias más.'
+    msg.set_content(f'{content}\n\nConsulta las convocatorias aquí: {url_minas}\n')
+    for filename, pdf in attachments:
+        msg.add_attachment(pdf, maintype='application', subtype='pdf', filename=filename)
 
-Se ha publicado una nueva convocatoria estudiantil de la Facultad de Minas:
+    with smtplib.SMTP('smtp.gmail.com', 587, timeout=30) as smtp:
+        smtp.starttls(context=ssl.create_default_context())
+        smtp.login(bot_email, bot_password)
 
-Titulo: {new_call_name}
-Fecha de publicacion: {new_date_name}
+        code, response = smtp.mail(bot_email)
+        if code != 250:
+            raise smtplib.SMTPSenderRefused(code, response, bot_email)
 
-Puedes verla aqui: {url_minas}
-"""
-    msg.set_content(content)
+        # Submit the message only after every recipient has been accepted.
+        for recipient in recipients:
+            code, response = smtp.rcpt(recipient)
+            if code not in (250, 251):
+                raise smtplib.SMTPRecipientsRefused({recipient: (code, response)})
 
+        code, response = smtp.data(msg.as_bytes())
+        if code != 250:
+            raise smtplib.SMTPDataError(code, response)
+
+    print(f'Email accepted by Gmail for {len(recipients)} recipient(s).')
+
+
+def read_history(history):
     try:
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-            smtp.login(bot_email, bot_password)
-            smtp.send_message(msg)
-            print('Email sent successfully')
-    except Exception as e:
-        print(f'Cannot send email, error: {e}')
+        text = history.read_text(encoding='utf-8-sig').strip()
+    except FileNotFoundError:
+        return set(), ''
+
+    if not text.startswith('{'):
+        return set(), text
+
+    read_calls = json.loads(text)['read_calls']
+    if not isinstance(read_calls, list) or any(not isinstance(name, str) or not name for name in read_calls):
+        raise ValueError('Invalid read_calls in call_history.txt.')
+    return set(read_calls), ''
+
+
+def published_calls(table_body):
+    calls = {}
+    for row in table_body.find_all('tr'):
+        columns = row.find_all('td', recursive=False)
+        if len(columns) < 2:
+            continue
+
+        link = columns[0].find('a')
+        name = link.text.strip() if link else ''
+        if name:
+            href = link.get('href', '').strip()
+            calls.setdefault(name, PublishedCall(name, columns[1].text.strip(), href))
+
+    # Publication dates use YYYY-MM-DD. Keep the page order for equal dates.
+    return sorted(calls.values(), key=lambda call: call.date, reverse=True)
+
+
+def legacy_read_calls(calls, checkpoint):
+    for index, call in enumerate(calls):
+        if call.name == checkpoint:
+            return {older_call.name for older_call in calls[index:]}
+    return {checkpoint}
+
 
 def main():
-    last_registered_call = ''
-    if os.path.exists(txt_file_name):
-        with open(txt_file_name, "r", encoding="utf-8") as file:
-            last_registered_call = file.read().strip()
+    history = Path(txt_file_name)
+    sent_receipt = history.with_name(f'.{history.name}.sent')
+    session = requests.Session()
 
     try:
+        # Recover a confirmed send if the previous history replacement failed.
+        if sent_receipt.exists():
+            sent_receipt.replace(history)
+        read_calls, legacy_checkpoint = read_history(history)
+
         print("Trying to connect to the URL...")
         
         # Agregamos un User-Agent para evitar ser bloqueados por el servidor
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
-        respuesta = requests.get(url_minas, headers=headers)
+        session.headers.update(headers)
+        respuesta = session.get(url_minas, timeout=20)
 
         print("Status code:", respuesta.status_code)
 
@@ -65,40 +230,48 @@ def main():
                 print("Error: No se encontró el cuerpo de la tabla (tbody) en el HTML.")
                 return
 
-            first_row = table_body.find('tr')
-            if not first_row:
-                print("Error: La tabla está vacía (no se encontraron etiquetas tr).")
+            calls = published_calls(table_body)
+            if legacy_checkpoint:
+                read_calls.update(legacy_read_calls(calls, legacy_checkpoint))
+
+            new_calls = [call for call in calls if call.name not in read_calls]
+            if not new_calls:
+                print('No new calls detected.' if calls else 'No calls found in the table.')
                 return
 
-            columns = first_row.find_all('td')
-            if len(columns) < 2:
-                print("Error: Las columnas no tienen el formato esperado.")
-                return
+            calls_to_send = new_calls[:MAX_CALLS_PER_EMAIL]
+            remaining_count = len(new_calls) - len(calls_to_send)
 
-            label_a = columns[0].find('a')
-            if not label_a:
-                print("Error: No se encontró el enlace de la convocatoria.")
-                return
+            print(f'\nNew calls in this email: {len(calls_to_send)}')
+            for call in calls_to_send:
+                print(f'- {call.name} ({call.date})')
+            if remaining_count:
+                print(f'Additional calls covered by this email: {remaining_count}')
 
-            # Extraer nombre y fecha
-            last_call_name = label_a.text.strip()
-            last_call_date = columns[1].text.strip()
-            
-            if last_call_name != last_registered_call:
-                print("\nNew call detected!")
-                print(f"Name: {last_call_name}")
-                print(f"Date: {last_call_date}")
+            read_calls.update(call.name for call in new_calls)
+            history_text = json.dumps({'read_calls': sorted(read_calls)}, ensure_ascii=False, indent=2)
+            with TemporaryDirectory(dir=history.parent) as directory:
+                next_history = Path(directory) / history.name
+                next_history.write_text(history_text + '\n', encoding='utf-8')
 
-                send_mail(last_call_name, last_call_date)
-                    
-                with open(txt_file_name, "w", encoding="utf-8") as file:
-                    file.write(last_call_name)
-            else:
-                print(f"No new calls since {last_call_date}.")
+                try:
+                    attachments = download_attachments(session, respuesta.url, calls_to_send)
+                    send_mail(calls_to_send, remaining_count, attachments)
+                except Exception as exc:
+                    print(f'Cannot send email, error: {exc}', flush=True)
+                    traceback.print_exc()
+                    return 1
 
-    except Exception as e:
-        print(f'Error execution: {e}')
+                next_history.replace(sent_receipt)
+                sent_receipt.replace(history)
+
+    except Exception as exc:
+        print(f'Error execution: {exc}', flush=True)
+        traceback.print_exc()
+        return 1
+    finally:
+        session.close()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
