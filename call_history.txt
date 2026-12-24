@@ -186,6 +186,7 @@
     "Conv_Est_Aux_Pregrado_Mecánica _de Sólidos_3010417_12H_2026-2S_280.pdf",
     "Conv_Est_Aux_Pregrado_Mecánica de Fluidos grupo 3_5H_2026-2S_382.pdf",
     "Conv_Est_Aux_Pregrado_Mecánica_de_Suelos_Franc_Montoya_6H_2026-2S_344.pdf",
+    "Conv_Est_Aux_Pregrado_MinasLap_20H_2026-2S_484.pdf",
     "Conv_Est_Aux_Pregrado_Mineralurgia_5H_2026-2S_258.pdf",
     "Conv_Est_Aux_Pregrado_Monitoria_Estructuras_de_Datos_12H_2026-2S_357.pdf",
     "Conv_Est_Aux_Pregrado_Museo_de_Geociencias_10H_2026-2S-397.pdf",
