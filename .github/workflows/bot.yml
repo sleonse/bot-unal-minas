@@ -1,9 +1,10 @@
 name: Bot UNAL Detector
 
 on:
-  schedule:
-    # 07:00–20:00 Colombia (UTC-5), inclusive.
-    - cron: '0 0-1,12-23 * * *'
+  # Ejecución automática pausada por problemas de conectividad con la UNAL.
+  # Horario anterior: 07:00–20:00 Colombia (UTC-5).
+  # schedule:
+  #   - cron: '0 0-1,12-23 * * *'
   workflow_dispatch:
 
 # ¡CRÍTICO! Permisos necesarios para poder hacer git push al repositorio
