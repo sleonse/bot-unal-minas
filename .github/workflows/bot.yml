@@ -2,7 +2,8 @@ name: Bot UNAL Detector
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    # 07:00–20:00 Colombia (UTC-5), inclusive.
+    - cron: '0 0-1,12-23 * * *'
   workflow_dispatch:
 
 # ¡CRÍTICO! Permisos necesarios para poder hacer git push al repositorio
@@ -21,7 +22,7 @@ jobs:
 
     steps:
       - name: Traer el código del repositorio
-        uses: actions/checkout@v4 # Actualizado a la última versión
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
@@ -43,16 +44,16 @@ jobs:
 
       - name: Recuperar el historial de un envío confirmado
         id: restore_history
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ steps.history_paths.outputs.receipt }}
           key: bot-unal-history-v1-${{ github.ref }}-${{ hashFiles(env.TXT_FILE_NAME) }}-sent
 
       - name: Instalar Python
         if: steps.restore_history.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5 # Actualizado a la última versión
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12.16'
 
       - name: Instalar librerías
         if: steps.restore_history.outputs.cache-hit != 'true'
@@ -84,7 +85,7 @@ jobs:
 
       - name: Respaldar el envío confirmado
         if: ${{ !cancelled() && steps.backup_history.outputs.ready == 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ steps.history_paths.outputs.receipt }}
           key: ${{ steps.restore_history.outputs.cache-primary-key }}
