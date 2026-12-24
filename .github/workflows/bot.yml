@@ -16,6 +16,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TXT_FILE_NAME: ${{ vars.TXT_FILE_NAME }}
 
     steps:
       - name: Traer el código del repositorio
@@ -24,12 +26,27 @@ jobs:
           ref: ${{ github.ref }}
           fetch-depth: 0
 
+      - name: Configurar rutas del historial
+        id: history_paths
+        run: |
+          if [[ -z "$TXT_FILE_NAME" ]]; then
+            echo "::error::La variable TXT_FILE_NAME no está configurada."
+            exit 1
+          fi
+          if [[ "$TXT_FILE_NAME" == */* ]]; then
+            receipt="${TXT_FILE_NAME%/*}/.${TXT_FILE_NAME##*/}.sent"
+          else
+            receipt=".${TXT_FILE_NAME}.sent"
+          fi
+          echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
+          echo "HISTORY_RECEIPT=$receipt" >> "$GITHUB_ENV"
+
       - name: Recuperar el historial de un envío confirmado
         id: restore_history
         uses: actions/cache/restore@v4
         with:
-          path: .call_history.txt.sent
-          key: bot-unal-history-v1-${{ github.ref }}-${{ hashFiles('call_history.txt') }}-sent
+          path: ${{ steps.history_paths.outputs.receipt }}
+          key: bot-unal-history-v1-${{ github.ref }}-${{ hashFiles(env.TXT_FILE_NAME) }}-sent
 
       - name: Instalar Python
         if: steps.restore_history.outputs.cache-hit != 'true'
@@ -39,26 +56,29 @@ jobs:
 
       - name: Instalar librerías
         if: steps.restore_history.outputs.cache-hit != 'true'
-        run: pip install requests beautifulsoup4
+        run: pip install -r requirements.txt
 
       - name: Ejecutar el Bot
         id: run_bot
         if: steps.restore_history.outputs.cache-hit != 'true'
         env:
+          BOT_EMAIL: ${{ secrets.BOT_EMAIL }}
           BOT_PASSWORD: ${{ secrets.BOT_PASSWORD }}
+          URL: ${{ vars.URL }}
+          RECIPIENTS: ${{ secrets.RECIPIENTS }}
         run: python main.py
 
       - name: Preparar respaldo del historial
         id: backup_history
         if: ${{ !cancelled() && (steps.run_bot.outcome == 'success' || steps.run_bot.outcome == 'failure') }}
         run: |
-          if [[ ! -f .call_history.txt.sent && -f call_history.txt ]]; then
-            if ! git ls-files --error-unmatch -- call_history.txt >/dev/null 2>&1 ||
-               ! git diff --quiet HEAD -- call_history.txt; then
-              cp call_history.txt .call_history.txt.sent
+          if [[ ! -f "$HISTORY_RECEIPT" && -f "$TXT_FILE_NAME" ]]; then
+            if ! git ls-files --error-unmatch -- "$TXT_FILE_NAME" >/dev/null 2>&1 ||
+               ! git diff --quiet HEAD -- "$TXT_FILE_NAME"; then
+              cp -- "$TXT_FILE_NAME" "$HISTORY_RECEIPT"
             fi
           fi
-          if [[ -f .call_history.txt.sent ]]; then
+          if [[ -f "$HISTORY_RECEIPT" ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -66,15 +86,15 @@ jobs:
         if: ${{ !cancelled() && steps.backup_history.outputs.ready == 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: .call_history.txt.sent
+          path: ${{ steps.history_paths.outputs.receipt }}
           key: ${{ steps.restore_history.outputs.cache-primary-key }}
 
       - name: Guardar la memoria del bot
         if: ${{ !cancelled() && (steps.restore_history.outputs.cache-hit == 'true' || steps.backup_history.outputs.ready == 'true') }}
         run: |
-          mv -- .call_history.txt.sent call_history.txt
-          git add -- call_history.txt
-          if git diff --cached --quiet -- call_history.txt; then
+          mv -- "$HISTORY_RECEIPT" "$TXT_FILE_NAME"
+          git add -- "$TXT_FILE_NAME"
+          if git diff --cached --quiet -- "$TXT_FILE_NAME"; then
             exit 0
           fi
 

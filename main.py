@@ -14,18 +14,18 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
+from dotenv import load_dotenv
 
 MAX_CALLS_PER_EMAIL = 5
 # Leave room for MIME encoding within the Gmail attachment limit.
 MAX_ATTACHMENT_BYTES = 18_000_000
 
-txt_file_name = 'call_history.txt'
-recipients_file = Path(__file__).with_name('recipients.txt')
+load_dotenv(Path(__file__).with_name('.env'))
 
-bot_email = 'bot.notificaciones.minas@gmail.com'
+txt_file_name = os.environ.get('TXT_FILE_NAME')
+bot_email = os.environ.get('BOT_EMAIL')
 bot_password = os.environ.get('BOT_PASSWORD')
-
-url_minas = "https://medellin.unal.edu.co/convocatorias_estudiantes/Home.php?action=Mostrarcarpeta&unidad=MINAS&repo_id=e086f3d8-ed72-4333-a12c-6f2ceb0524bf"
+url_minas = os.environ.get('URL')
 
 
 class PublishedCall(NamedTuple):
@@ -36,8 +36,8 @@ class PublishedCall(NamedTuple):
 
 def load_recipients():
     recipients = {}
-    for line_number, line in enumerate(recipients_file.read_text(encoding='utf-8-sig').splitlines(), 1):
-        address = line.strip()
+    for position, entry in enumerate(os.environ.get('RECIPIENTS', '').split(','), 1):
+        address = entry.strip()
         if not address:
             continue
 
@@ -46,12 +46,12 @@ def load_recipients():
             if not recipient.username or not recipient.domain:
                 raise ValueError('Missing mailbox or domain.')
         except ValueError as exc:
-            raise ValueError(f'Invalid email address on line {line_number} of {recipients_file.name}.') from exc
+            raise ValueError(f'Invalid email address at position {position} in RECIPIENTS.') from exc
 
         recipients[recipient.addr_spec] = None
 
     if not recipients:
-        raise ValueError(f'Add at least one email address to {recipients_file.name}.')
+        raise ValueError('Add at least one email address to RECIPIENTS.')
     return list(recipients)
 
 
@@ -170,7 +170,7 @@ def read_history(history):
 
     read_calls = json.loads(text)['read_calls']
     if not isinstance(read_calls, list) or any(not isinstance(name, str) or not name for name in read_calls):
-        raise ValueError('Invalid read_calls in call_history.txt.')
+        raise ValueError(f'Invalid read_calls in {history.name}.')
     return set(read_calls), ''
 
 
@@ -215,6 +215,16 @@ def fetch_portal(session):
 
 
 def main():
+    missing = [name for name, value in (
+        ('TXT_FILE_NAME', txt_file_name),
+        ('BOT_EMAIL', bot_email),
+        ('URL', url_minas),
+        ('RECIPIENTS', os.environ.get('RECIPIENTS')),
+    ) if not value or not value.strip()]
+    if missing:
+        print(f'Missing environment variables: {", ".join(missing)}.', flush=True)
+        return 1
+
     history = Path(txt_file_name)
     sent_receipt = history.with_name(f'.{history.name}.sent')
     session = requests.Session()
